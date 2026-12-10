@@ -181,3 +181,62 @@ but `IDP_API_KEY` is unset. Set the env var.
   callers that relied on `validate(extraction={}, schema='Invoice')`
   returning `passed=True`. Update your callers, or wrap with a custom
   Pydantic schema that has only optional fields.
+
+## 11. Deploying on Floo
+
+[Floo](https://getfloo.com) runs production web apps for agents, with
+managed Postgres, secrets and environment variables, scheduled jobs,
+file storage, and logs, all managed through its remote MCP server and
+API. That makes it a fit for running the py-idp API without operating
+your own container host or database: the app runs `idp.api:app` on Floo
+hosting, and extraction results land in Floo managed Postgres through
+the existing SQL storage backend instead of a SQLite file on a volume.
+
+1. Connect your agent to the Floo MCP server (Streamable HTTP, OAuth or
+   a Bearer API key):
+
+   ```json
+   {
+     "mcpServers": {
+       "floo": {
+         "url": "https://api.getfloo.com/mcp",
+         "headers": { "Authorization": "Bearer ${FLOO_KEY}" }
+       }
+     }
+   }
+   ```
+
+2. Ask the agent to create a Floo app with a managed Postgres database
+   and deploy py-idp with the `[api]` extra plus the Postgres driver
+   (`psycopg` is not part of any py-idp extra today, so add it
+   explicitly):
+
+   ```bash
+   pip install "py-idp[api]" "psycopg[binary]"
+   uvicorn idp.api:app --host 0.0.0.0 --port 8080
+   ```
+
+3. Set the runtime configuration from section 2 as Floo secrets and
+   environment variables. The values that change versus the Docker
+   example in section 1 are the storage ones:
+
+   | Variable | Value |
+   |---|---|
+   | `IDP_API_PORT` | `8080` |
+   | `IDP_API_KEY` | a generated secret (section 6), stored as a Floo secret |
+   | `IDP_STORAGE_BACKEND` | `sql` |
+   | `IDP_STORAGE_PATH` | the `postgresql://…` connection string of the app's Floo Postgres database |
+   | `IDP_UPLOAD_DIR` | `/tmp/idp-uploads` (scratch space only; durable results live in Postgres, not on local disk) |
+   | `IDP_LOG_FORMAT` | `json` |
+   | `IDP_BACKEND` / `IDP_MODEL` | your LLM backend and model, with its API key as a Floo secret |
+
+4. Verify the deployment with the endpoints from section 3:
+   `GET /healthz` for liveness, `GET /readyz` for readiness, and
+   `GET /metrics` if you scrape Prometheus. TLS termination and log
+   collection are handled by Floo, so the reverse-proxy step from
+   section 6 does not apply.
+
+Because storage is Postgres rather than a single-instance SQLite file,
+this setup also matches the multi-instance guidance in sections 6
+and 7. See the [Floo MCP guide](https://getfloo.com/docs/guides/mcp)
+for connecting an agent and managing apps, databases, and secrets.
